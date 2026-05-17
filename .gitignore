@@ -1,0 +1,15 @@
+# Environment variables and secrets — never upload these
+.env
+*_creds.json
+*.json
+
+# Output files
+job_tracker.csv
+mlb_analysis_*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
