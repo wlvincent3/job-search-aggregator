@@ -1,26 +1,14 @@
 #!/usr/bin/env python3
 """
-JOB SCRAPER v3 — Wallace's Job Search Tracker
-==============================================
-Sources: JSearch (LinkedIn/Indeed/Glassdoor), USAJobs, Greenhouse, Lever
-
-Usage:
-    python3 job_scraper.py              # Full run (all sources)
-    python3 job_scraper.py --jsearch    # JSearch only
-    python3 job_scraper.py --usajobs    # USAJobs only
-    python3 job_scraper.py --careers    # Greenhouse + Lever only
-    python3 job_scraper.py --csv        # Save to CSV instead of Google Sheets
-    python3 job_scraper.py --reset      # Clear Sheet and start fresh
+Multi-source job aggregator. Pulls from JSearch, USAJobs, Greenhouse, Lever,
+The Muse, and Workday career sites. Scores against a configurable profile,
+deduplicates, and syncs to Google Sheets or CSV.
 """
 
 import os, sys, json, hashlib, csv, re
 from datetime import datetime, timedelta
-from pathlib import Path
 import urllib.request, urllib.parse, urllib.error, ssl
 
-# ---------------------------------------------------------------------------
-# CONFIGURATION
-# ---------------------------------------------------------------------------
 
 RAPIDAPI_KEY     = os.environ.get("RAPIDAPI_KEY", "")
 USAJOBS_API_KEY  = os.environ.get("USAJOBS_API_KEY", "")
@@ -29,245 +17,72 @@ GOOGLE_SHEET_ID  = os.environ.get("GOOGLE_SHEET_ID", "")
 GOOGLE_CREDS_PATH = os.environ.get("GOOGLE_CREDS_PATH", os.path.expanduser("~/.config/job_scraper_creds.json"))
 CSV_OUTPUT_DIR = os.path.expanduser("~/Downloads")
 
-# ---------------------------------------------------------------------------
-# SEARCH STRATEGY
-# ---------------------------------------------------------------------------
 
 JSEARCH_QUERIES = [
-    # --- Policy / Government / Municipal Finance ---
-    "policy analyst San Francisco",
-    "policy analyst Chicago",
-    "public finance analyst San Francisco",
-    "public finance analyst Chicago",
-    "budget analyst San Francisco",
-    "budget analyst Chicago",
-    "economic development coordinator San Francisco",
-    "economic development coordinator Chicago",
-    "government relations associate San Francisco",
-    "government relations associate Chicago",
-    # --- Project Management / Cross-Functional Ops ---
-    "project manager operations San Francisco",
-    "project manager operations Chicago",
-    "project coordinator San Francisco",
-    "project coordinator Chicago",
-    "program manager San Francisco",
-    "program manager Chicago",
-    "chief of staff San Francisco",
-    "chief of staff Chicago",
-    "business operations analyst San Francisco",
-    "business operations analyst Chicago",
-    "operations associate San Francisco",
-    "operations associate Chicago",
-    # --- Corporate Operations / Finance Ops ---
-    "corporate operations analyst San Francisco",
-    "corporate operations analyst Chicago",
-    "finance operations analyst San Francisco",
-    "finance operations analyst Chicago",
-    "fund operations analyst San Francisco",
-    "fund operations analyst Chicago",
-    # --- Nonprofit / Foundation / Community Dev ---
-    "nonprofit operations manager San Francisco",
-    "nonprofit operations manager Chicago",
-    "grants coordinator San Francisco",
-    "grants coordinator Chicago",
-    "foundation program associate San Francisco",
-    "foundation program associate Chicago",
-    "community development analyst Chicago",
-    # --- Media / Production ---
-    "production coordinator San Francisco",
-    "production coordinator Chicago",
-    "associate producer San Francisco",
-    "associate producer Chicago",
-    "media operations Chicago",
-    # --- Hospitality Operations ---
-    "hospitality operations manager San Francisco",
-    "hospitality operations manager Chicago",
+    "operations analyst San Francisco",
+    "project manager Chicago",
+    "finance operations analyst New York",
 ]
 
 USAJOBS_QUERIES = [
-    {"keyword": "budget analyst", "location": "San Francisco, California"},
-    {"keyword": "budget analyst", "location": "Chicago, Illinois"},
     {"keyword": "management analyst", "location": "San Francisco, California"},
-    {"keyword": "management analyst", "location": "Chicago, Illinois"},
-    {"keyword": "program analyst", "location": "San Francisco, California"},
     {"keyword": "program analyst", "location": "Chicago, Illinois"},
-    {"keyword": "economic development specialist", "location": "San Francisco, California"},
-    {"keyword": "economic development specialist", "location": "Chicago, Illinois"},
-    {"keyword": "grants management specialist", "location": "San Francisco, California"},
-    {"keyword": "grants management specialist", "location": "Chicago, Illinois"},
-    {"keyword": "public affairs specialist", "location": "San Francisco, California"},
-    {"keyword": "public affairs specialist", "location": "Chicago, Illinois"},
 ]
 
-# ---------------------------------------------------------------------------
-# COMPANY CAREER BOARDS (no API keys needed)
-# ---------------------------------------------------------------------------
-
 GREENHOUSE_BOARDS = [
-    # Fintech / Finance
-    {"token": "stripe",            "name": "Stripe",              "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "gusto",             "name": "Gusto",               "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "sofi",              "name": "SoFi",                "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "coinbase",          "name": "Coinbase",            "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "marqeta",           "name": "Marqeta",             "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "rippling",          "name": "Rippling",            "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "amplitude",         "name": "Amplitude",           "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    # Tech Ops / Cross-functional
-    {"token": "notion",            "name": "Notion",              "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "figma",             "name": "Figma",               "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "airtable",          "name": "Airtable",            "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "asana",             "name": "Asana",               "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "doordash",          "name": "DoorDash",            "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "flexport",          "name": "Flexport",            "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"token": "scaleai",           "name": "Scale AI",            "location_filter": ["san francisco", "sf", "chicago"]},
-    {"token": "lyft",              "name": "Lyft",                "location_filter": ["san francisco", "sf", "chicago"]},
-    {"token": "mongodb",           "name": "MongoDB",             "location_filter": ["san francisco", "sf", "chicago"]},
-    {"token": "guidepoint",        "name": "Guidepoint",          "location_filter": ["san francisco", "sf", "chicago"]},
-    # Chicago-based
-    {"token": "tempuslabs",        "name": "Tempus",              "location_filter": ["chicago", "remote"]},
-    {"token": "sproutsocial",      "name": "Sprout Social",       "location_filter": ["chicago", "remote"]},
-    {"token": "groupon",           "name": "Groupon",             "location_filter": ["chicago", "remote"]},
-    {"token": "braintree",         "name": "Braintree",           "location_filter": ["chicago", "sf", "san francisco", "remote"]},
-    {"token": "energycx",          "name": "Energy CX",           "location_filter": ["chicago"]},
-    # Media / Production
-    {"token": "nbcuniversal",      "name": "NBCUniversal",        "location_filter": ["chicago", "san francisco", "sf", "remote"]},
-    # Nonprofit / Policy
-    {"token": "newamerica",        "name": "New America",         "location_filter": []},
+    {"token": "stripe",    "name": "Stripe",    "location_filter": ["san francisco", "sf", "remote"]},
+    {"token": "notion",    "name": "Notion",    "location_filter": ["san francisco", "sf", "remote"]},
+    {"token": "figma",     "name": "Figma",     "location_filter": ["san francisco", "sf", "remote"]},
 ]
 
 LEVER_BOARDS = [
-    # Fintech / Tech
-    {"slug": "plaid",              "name": "Plaid",               "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"slug": "finix",              "name": "Finix",               "location_filter": ["san francisco", "sf", "chicago"]},
-    {"slug": "anchorage",          "name": "Anchorage Digital",   "location_filter": ["san francisco", "sf", "chicago", "remote"]},
-    {"slug": "sideinc",            "name": "Side (Real Estate)",  "location_filter": ["san francisco", "sf", "chicago"]},
-    # Nonprofit / Foundation / Policy
-    {"slug": "lever-for-change",   "name": "Lever for Change (MacArthur)", "location_filter": ["chicago", "remote"]},
-    {"slug": "sierraclub",         "name": "Sierra Club",         "location_filter": ["san francisco", "sf", "chicago", "oakland", "remote"]},
-    {"slug": "cdcfoundation",      "name": "CDC Foundation",      "location_filter": ["chicago", "remote"]},
-    {"slug": "standtogether",      "name": "Stand Together",      "location_filter": ["chicago", "remote"]},
-    {"slug": "hungerfreeamerica",  "name": "Hunger Free America", "location_filter": ["chicago", "remote"]},
-    {"slug": "sfmoma",             "name": "SFMOMA",              "location_filter": ["san francisco", "sf"]},
-    {"slug": "nfx",                "name": "NFX (VC)",            "location_filter": ["san francisco", "sf", "bay area"]},
+    {"slug": "plaid",      "name": "Plaid",     "location_filter": ["san francisco", "sf", "remote"]},
 ]
 
-# ---------------------------------------------------------------------------
-# MATCH SCORING — Category-based, weighted to current search priorities
-# ---------------------------------------------------------------------------
 
 SCORING_CATEGORIES = {
-    "Policy/Gov": {
-        "weight": 5,
-        "keywords": ["policy analyst", "public policy", "municipal finance", "public finance",
-                     "budget analyst", "fiscal analyst", "government finance",
-                     "economic development", "city planning", "public sector",
-                     "government relations", "public affairs", "intergovernmental",
-                     "capital improvement", "legislative", "regulatory affairs"],
-    },
-    "Project Mgmt": {
-        "weight": 5,
-        "keywords": ["project manager", "project coordinator", "program manager",
-                     "program coordinator", "PMO", "project management",
-                     "program management", "implementation manager",
-                     "initiative lead", "workstream lead"],
-    },
-    "Cross-Functional": {
-        "weight": 5,
-        "keywords": ["chief of staff", "business operations", "strategic operations",
-                     "executive operations", "office of the CEO", "corporate operations",
-                     "operations associate", "operations analyst", "operations coordinator",
-                     "business analyst"],
-    },
-    "Nonprofit/Foundation": {
-        "weight": 4,
-        "keywords": ["nonprofit", "non-profit", "foundation", "endowment", "philanthropy",
-                     "grant analyst", "grants coordinator", "grants management",
-                     "development operations", "impact investing", "social impact",
-                     "community development", "community finance", "fundraising operations",
-                     "donor relations", "program associate"],
-    },
-    "Media/Production": {
-        "weight": 4,
-        "keywords": ["production coordinator", "associate producer", "production manager",
-                     "broadcast operations", "media operations", "production associate",
-                     "segment producer", "field producer", "line producer",
-                     "content operations", "studio operations", "post-production"],
-    },
-    "Corp Finance Ops": {
-        "weight": 3,
-        "keywords": ["finance operations", "fund operations", "fund accounting",
-                     "capital calls", "financial reporting", "investor reporting",
-                     "treasury operations", "fund administration", "financial operations",
-                     "accounts payable", "accounts receivable", "FP&A"],
-    },
-    "Hospitality Ops": {
-        "weight": 3,
-        "keywords": ["hospitality operations", "hotel operations", "guest experience",
-                     "luxury hospitality", "food and beverage", "F&B operations",
-                     "concierge", "front office manager", "rooms division",
-                     "resort operations", "fine dining", "restaurant operations"],
-    },
-    "General Fit": {
-        "weight": 1,
-        "keywords": ["analyst", "finance", "operations", "reporting", "coordination",
-                     "excel", "stakeholder", "cross-functional", "onboarding",
-                     "compliance", "due diligence"],
-    },
+    "Policy/Gov":       {"weight": 5, "keywords": [
+        "policy analyst", "public policy", "municipal finance", "budget analyst",
+        "government finance", "economic development", "public sector", "regulatory affairs"]},
+    "Project Mgmt":     {"weight": 5, "keywords": [
+        "project manager", "program manager", "project coordinator",
+        "program coordinator", "PMO", "implementation manager"]},
+    "Cross-Functional": {"weight": 5, "keywords": [
+        "chief of staff", "business operations", "strategic operations",
+        "operations analyst", "operations associate", "business analyst"]},
+    "Finance Ops":      {"weight": 3, "keywords": [
+        "finance operations", "fund operations", "fund accounting",
+        "financial reporting", "treasury operations", "FP&A"]},
+    "General Fit":      {"weight": 1, "keywords": [
+        "analyst", "finance", "operations", "reporting", "coordination",
+        "compliance", "due diligence"]},
 }
 
-# Hard negatives: roles that are clearly wrong
 NEGATIVE_TITLE_KEYWORDS = [
     "software engineer", "developer", "data engineer", "machine learning",
     "nursing", "nurse", "physician", "medical", "clinical",
     "CDL", "truck driver", "warehouse", "retail associate", "cashier",
-    "barista", "janitor", "custodian", "security guard",
     "senior director", "senior vice president", "SVP", "managing director",
     "principal engineer", "staff engineer",
-    # Senior wealth management roles
-    "senior wealth", "senior private wealth", "senior family office",
-    "senior relationship manager", "senior portfolio manager",
-    "vice president wealth", "VP wealth",
 ]
 
-# If these appear in description, mild penalty (signals it's too senior/wrong)
 NEGATIVE_DESC_KEYWORDS = [
-    "15+ years", "15 years of experience", "20+ years",
-    "CPA required", "JD required", "PhD required",
+    "15+ years", "20+ years", "CPA required", "JD required", "PhD required",
     "licensed attorney", "board certified",
 ]
 
-# ---------------------------------------------------------------------------
-# LOCATION FILTER
-# ---------------------------------------------------------------------------
 
 ALLOWED_LOCATIONS = [
-    # Bay Area
-    "san francisco", "sf", "bay area",
-    "oakland", "berkeley", "san mateo", "redwood city", "palo alto",
-    "mountain view", "menlo park", "sunnyvale", "santa clara", "san jose",
-    "south san francisco", "daly city", "mill valley", "sausalito",
-    "walnut creek", "emeryville", "alameda", "fremont", "hayward",
-    # Chicago area
-    "chicago", "evanston", "oak park", "skokie", "naperville",
-    "schaumburg", "oak brook", "deerfield", "lake forest",
-    "wilmette", "winnetka", "highland park", "northbrook",
-    "illinois",
-    # General
-    "remote", "california",
+    "san francisco", "sf", "bay area", "oakland", "san mateo", "palo alto",
+    "mountain view", "san jose", "remote", "california",
 ]
 
-# ---------------------------------------------------------------------------
-# SHEET LAYOUT
-# ---------------------------------------------------------------------------
 
 HEADER = ["Match", "Fit", "Role", "Company", "Location", "Link",
           "Posted", "Source", "Status", "job_id"]
 
 COL_WIDTHS = {0:60, 1:180, 2:320, 3:200, 4:160, 5:320, 6:100, 7:100, 8:100, 9:1}
 
-# ---------------------------------------------------------------------------
-# HELPERS
-# ---------------------------------------------------------------------------
 
 ssl_ctx = ssl.create_default_context()
 
@@ -284,13 +99,8 @@ def location_matches(location_str, filters):
     return any(f.lower() in loc for f in filters)
 
 def calculate_match(title, description):
-    """
-    Category-based scoring. Returns (score 0-100, list of matched category names).
-    Title matches count double. Negative signals subtract.
-    """
     title_lower = title.lower()
     desc_lower = description.lower()
-    full_text = f"{title_lower} {desc_lower}"
 
     total_score = 0
     max_possible = 0
@@ -310,10 +120,9 @@ def calculate_match(title, description):
 
         if cat_score > 0:
             total_score += cat_score
-            if cat_name != "General Fit":  # Don't clutter tags with generic matches
+            if cat_name != "General Fit":
                 matched_cats.append(cat_name)
 
-    # Negative signals
     for neg in NEGATIVE_TITLE_KEYWORDS:
         if neg.lower() in title_lower:
             total_score -= 8
@@ -323,19 +132,14 @@ def calculate_match(title, description):
         if neg.lower() in desc_lower:
             total_score -= 2
 
-    # Normalize to 0-100
     score = max(0, min(100, round((total_score / max_possible) * 100)))
 
     return score, matched_cats
 
 
-# ---------------------------------------------------------------------------
-# SOURCES (same fetch functions, updated to use new scoring)
-# ---------------------------------------------------------------------------
-
 def fetch_jsearch(query, page=1):
-    if RAPIDAPI_KEY == "YOUR_RAPIDAPI_KEY_HERE":
-        log("  SKIP: No RapidAPI key."); return []
+    if not RAPIDAPI_KEY:
+        return []
     params = urllib.parse.urlencode({"query": query, "page": str(page), "num_pages": "1", "date_posted": "week"})
     req = urllib.request.Request(f"https://jsearch.p.rapidapi.com/search?{params}",
         headers={"X-RapidAPI-Key": RAPIDAPI_KEY, "X-RapidAPI-Host": "jsearch.p.rapidapi.com"})
@@ -368,8 +172,8 @@ def fetch_jsearch(query, page=1):
 
 
 def fetch_usajobs(keyword, location):
-    if USAJOBS_API_KEY == "YOUR_USAJOBS_KEY_HERE":
-        log("  SKIP: No USAJobs key."); return []
+    if not USAJOBS_API_KEY:
+        return []
     params = urllib.parse.urlencode({"Keyword": keyword, "LocationName": location, "ResultsPerPage": "25", "DatePosted": "7"})
     req = urllib.request.Request(f"https://data.usajobs.gov/api/search?{params}",
         headers={"Authorization-Key": USAJOBS_API_KEY, "User-Agent": USAJOBS_EMAIL, "Host": "data.usajobs.gov"})
@@ -461,21 +265,11 @@ def fetch_lever(company_slug, company_name, location_filter):
         log(f"    Lever error: {e}"); return []
 
 
-# ---------------------------------------------------------------------------
-# SOURCE: The Muse (free, no API key, no limits)
-# ---------------------------------------------------------------------------
+MUSE_CATEGORIES = ["Finance", "Operations", "Project Management"]
 
-MUSE_CATEGORIES = [
-    "Finance", "Operations", "Project Management",
-    "Nonprofit", "Government", "Hospitality",
-]
-
-MUSE_LOCATIONS = [
-    "San Francisco, CA", "Chicago, IL",
-]
+MUSE_LOCATIONS = ["San Francisco, CA"]
 
 def fetch_muse(category, location):
-    """Fetch jobs from The Muse API. Completely free, no key needed."""
     params = urllib.parse.urlencode({
         "category": category,
         "location": location,
@@ -510,51 +304,15 @@ def fetch_muse(category, location):
         log(f"    Muse error: {e}"); return []
 
 
-# ---------------------------------------------------------------------------
-# SOURCE: Workday Career Sites (S&P 500 / large companies, free, no key)
-# ---------------------------------------------------------------------------
-# Workday has a public JSON endpoint that career pages call.
-# Format: POST to https://{tenant}.wd{N}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs
-# Some URLs may be wrong (companies change them). The script handles errors.
-
 WORKDAY_BOARDS = [
-    # --- Chicago HQ / major office ---
-    {"tenant": "boeingexternal",   "wd": "1", "site": "SeekBoeingJobs",       "name": "Boeing"},
-    {"tenant": "mcdonalds",        "wd": "1", "site": "Ext_Careers",          "name": "McDonald's"},
-    {"tenant": "abbottglobal",     "wd": "5", "site": "AbbottCareers",        "name": "Abbott"},
-    {"tenant": "kraftheinz",       "wd": "1", "site": "KraftHeinz",           "name": "Kraft Heinz"},
-    {"tenant": "ual",              "wd": "5", "site": "External",             "name": "United Airlines"},
-    {"tenant": "morningstar",      "wd": "5", "site": "US",                   "name": "Morningstar"},
-    {"tenant": "northerntrust",    "wd": "5", "site": "northerntrust",        "name": "Northern Trust"},
-    {"tenant": "allstate",         "wd": "5", "site": "Allstate_Careers",     "name": "Allstate"},
-    {"tenant": "transunion",       "wd": "5", "site": "TransUnion",           "name": "TransUnion"},
-    {"tenant": "exelonenergy",     "wd": "5", "site": "Exelon_External",      "name": "Exelon"},
-    {"tenant": "baaborext",        "wd": "1", "site": "search",               "name": "Baxter"},
-    {"tenant": "caborext",         "wd": "5", "site": "CME_External",         "name": "CME Group"},
-    # --- San Francisco HQ / major office ---
-    {"tenant": "salesforce",       "wd": "12", "site": "External_Career_Site", "name": "Salesforce"},
-    {"tenant": "wf",               "wd": "5", "site": "WellsFargoJobs",       "name": "Wells Fargo"},
-    {"tenant": "schwab",           "wd": "1", "site": "SchwabCareers",        "name": "Charles Schwab"},
-    {"tenant": "visa",             "wd": "12", "site": "Visa_Careers",        "name": "Visa"},
-    {"tenant": "gapinc",           "wd": "5", "site": "gapincareers",         "name": "Gap Inc"},
-    {"tenant": "mckaborext",       "wd": "3", "site": "McKesson_Careers",     "name": "McKesson"},
-    {"tenant": "levistaussco",     "wd": "5", "site": "LeviStrauss",          "name": "Levi Strauss"},
-    {"tenant": "uber",             "wd": "5", "site": "Uber_Careers",         "name": "Uber"},
-    # --- Both cities ---
-    {"tenant": "jpmchase",         "wd": "5", "site": "JPMorgan_Careers",     "name": "JPMorgan Chase"},
-    {"tenant": "caborext",         "wd": "5", "site": "BankofAmerica",        "name": "Bank of America"},
-    {"tenant": "deloitteus",       "wd": "1", "site": "Deloitte_Careers",     "name": "Deloitte"},
-    {"tenant": "accenturefederal", "wd": "5", "site": "Accenture_Careers",    "name": "Accenture"},
-    {"tenant": "hilton",           "wd": "5", "site": "Hilton_Careers",       "name": "Hilton"},
-    {"tenant": "hyatt",            "wd": "5", "site": "Hyatt_Careers",        "name": "Hyatt"},
+    {"tenant": "salesforce",   "wd": "12", "site": "External_Career_Site", "name": "Salesforce"},
+    {"tenant": "wf",           "wd": "5",  "site": "WellsFargoJobs",      "name": "Wells Fargo"},
+    {"tenant": "visa",         "wd": "12", "site": "Visa_Careers",         "name": "Visa"},
 ]
 
-# Search terms to use within each Workday board
-WORKDAY_SEARCHES = ["operations analyst", "project manager", "policy analyst",
-                    "budget analyst", "program manager", "finance operations"]
+WORKDAY_SEARCHES = ["operations analyst", "project manager", "finance operations"]
 
 def fetch_workday(tenant, wd_num, site, company_name):
-    """Fetch jobs from a Workday career site's public API."""
     base = f"https://{tenant}.wd{wd_num}.myworkdayjobs.com"
     api_url = f"{base}/wday/cxs/{tenant}/{site}/jobs"
 
@@ -578,13 +336,11 @@ def fetch_workday(tenant, wd_num, site, company_name):
                 for item in data.get("jobPostings", []):
                     title = item.get("title", "Unknown")
                     loc = item.get("locationsText", "") or ""
-                    # Only keep SF/Chicago area
                     if not location_matches(loc, ALLOWED_LOCATIONS):
                         continue
                     posted = item.get("postedOn", "")[:10] if item.get("postedOn") else ""
                     ext_path = item.get("externalPath", "")
                     apply_url = f"{base}/en-US/{site}/job/{ext_path}" if ext_path else ""
-                    # Get bullet fields for extra info
                     bullets = " ".join(item.get("bulletFields", []))
                     score, tags = calculate_match(title, bullets)
                     all_results.append({"source": "Workday", "title": title,
@@ -597,10 +353,6 @@ def fetch_workday(tenant, wd_num, site, company_name):
 
     return all_results
 
-
-# ---------------------------------------------------------------------------
-# DEDUP
-# ---------------------------------------------------------------------------
 
 def load_existing_ids():
     ids = set()
@@ -629,10 +381,6 @@ def load_existing_ids():
     return ids, "csv"
 
 
-# ---------------------------------------------------------------------------
-# GOOGLE SHEETS
-# ---------------------------------------------------------------------------
-
 def format_sheet(ws, sh):
     try:
         requests = []
@@ -641,7 +389,6 @@ def format_sheet(ws, sh):
                 "range": {"sheetId": ws.id, "dimension": "COLUMNS", "startIndex": col_idx, "endIndex": col_idx+1},
                 "properties": {"pixelSize": width}, "fields": "pixelSize"}})
 
-        # Header: dark bg, white bold
         requests.append({"repeatCell": {
             "range": {"sheetId": ws.id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 10},
             "cell": {"userEnteredFormat": {
@@ -650,26 +397,22 @@ def format_sheet(ws, sh):
                 "horizontalAlignment": "CENTER"}},
             "fields": "userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)"}})
 
-        # Center: Match, Posted, Source
         for col in [0, 6, 7]:
             requests.append({"repeatCell": {
                 "range": {"sheetId": ws.id, "startRowIndex": 1, "startColumnIndex": col, "endColumnIndex": col+1},
                 "cell": {"userEnteredFormat": {"horizontalAlignment": "CENTER"}},
                 "fields": "userEnteredFormat(horizontalAlignment)"}})
 
-        # Fit tags column: smaller font, gray
         requests.append({"repeatCell": {
             "range": {"sheetId": ws.id, "startRowIndex": 1, "startColumnIndex": 1, "endColumnIndex": 2},
             "cell": {"userEnteredFormat": {
                 "textFormat": {"fontSize": 9, "foregroundColor": {"red": 0.35, "green": 0.35, "blue": 0.45}}}},
             "fields": "userEnteredFormat(textFormat)"}})
 
-        # Sort by Match desc
         requests.append({"sortRange": {
             "range": {"sheetId": ws.id, "startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 10},
             "sortSpecs": [{"dimensionIndex": 0, "sortOrder": "DESCENDING"}]}})
 
-        # Freeze header
         requests.append({"updateSheetProperties": {
             "properties": {"sheetId": ws.id, "gridProperties": {"frozenRowCount": 1}},
             "fields": "gridProperties.frozenRowCount"}})
@@ -735,10 +478,6 @@ def save_to_csv(new_jobs, append=True):
     log(f"Saved {len(new_jobs)} jobs to {csv_path}")
 
 
-# ---------------------------------------------------------------------------
-# MAIN
-# ---------------------------------------------------------------------------
-
 def main():
     csv_only = "--csv" in sys.argv
     jsearch_only = "--jsearch" in sys.argv
@@ -747,10 +486,7 @@ def main():
     reset_sheet = "--reset" in sys.argv
     run_all = not jsearch_only and not usajobs_only and not careers_only
 
-    print("=" * 60)
-    print("  JOB SCRAPER v3 — Wallace's Job Search Tracker")
-    print(f"  {datetime.now().strftime('%B %d, %Y at %I:%M %p')}")
-    print("=" * 60 + "\n")
+    print(f"job-search-aggregator  {datetime.now().strftime('%Y-%m-%d %H:%M')}\n")
 
     all_jobs = []
 
@@ -769,7 +505,6 @@ def main():
             if results: log(f"    Found {len(results)} listings")
             if results and results != "QUOTA_HIT":
                 all_jobs.extend(results)
-            if RAPIDAPI_KEY != "YOUR_RAPIDAPI_KEY_HERE":
                 import time; time.sleep(1)
         print()
 
@@ -801,9 +536,8 @@ def main():
             import time; time.sleep(0.5)
         print()
 
-    # --- The Muse (always runs, free, no key, no limits) ---
     if run_all or careers_only:
-        log("Searching The Muse (free, no limits)...")
+        log("Searching The Muse...")
         muse_count = 0
         for cat in MUSE_CATEGORIES:
             for loc in MUSE_LOCATIONS:
@@ -815,7 +549,6 @@ def main():
         if muse_count: log(f"  Found {muse_count} total Muse listings")
         print()
 
-    # --- Workday (S&P 500 career sites, free, no key) ---
     if run_all or careers_only:
         log(f"Searching Workday career sites ({len(WORKDAY_BOARDS)} companies)...")
         workday_total = 0
@@ -834,7 +567,6 @@ def main():
     if not all_jobs:
         log("No jobs found."); return
 
-    # Dedup within run
     seen = {}
     unique_jobs = []
     for job in all_jobs:
@@ -843,21 +575,18 @@ def main():
             unique_jobs.append(job)
     log(f"Found {len(unique_jobs)} unique (removed {len(all_jobs)-len(unique_jobs)} dupes)")
 
-    # Location filter
     if ALLOWED_LOCATIONS:
         before = len(unique_jobs)
         unique_jobs = [j for j in unique_jobs if location_matches(j.get("location", ""), ALLOWED_LOCATIONS)]
         dropped = before - len(unique_jobs)
         if dropped: log(f"Dropped {dropped} outside target areas")
 
-    # Date filter: drop anything older than 14 days
     cutoff = (datetime.now() - timedelta(days=14)).strftime("%Y-%m-%d")
     before = len(unique_jobs)
     unique_jobs = [j for j in unique_jobs if (j.get("date_posted", "") >= cutoff or not j.get("date_posted", ""))]
     stale = before - len(unique_jobs)
     if stale: log(f"Dropped {stale} stale listings (older than 14 days)")
 
-    # Filter against existing
     existing_ids, _ = load_existing_ids()
     new_jobs = [j for j in unique_jobs if j["job_id"] not in existing_ids]
     log(f"After dedup: {len(new_jobs)} NEW (tracking {len(existing_ids)} existing)")
@@ -865,12 +594,10 @@ def main():
     if not new_jobs:
         log("No new listings."); return
 
-    # Sort by score, drop anything at 0
     new_jobs.sort(key=lambda x: x["match_score"], reverse=True)
     scored = [j for j in new_jobs if j["match_score"] > 0]
     unscored = len(new_jobs) - len(scored)
 
-    # Save
     jobs_to_save = scored if scored else new_jobs
     saved = False
     if not csv_only:
@@ -878,10 +605,7 @@ def main():
     if csv_only or not saved:
         save_to_csv(jobs_to_save)
 
-    # Summary
-    print(f"\n{'-'*60}")
-    print(f"  TOP MATCHES ({len(scored)} scored, {unscored} filtered at 0%):")
-    print(f"{'-'*60}")
+    print(f"\n  {len(scored)} scored, {unscored} filtered\n")
     for job in scored[:15]:
         tags = f" [{job['fit_tags']}]" if job["fit_tags"] else ""
         print(f"  {job['match_score']:3d}%{tags}")
